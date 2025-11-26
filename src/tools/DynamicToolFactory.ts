@@ -1,6 +1,7 @@
 import { z, ZodTypeAny } from 'zod';
 import { spawn, ChildProcess } from 'child_process';
 import { ParamConfig, ToolConfig } from '../types';
+import { createOutputCollector, formatTruncationSuffix } from './outputCollector';
 
 /**
  * JSON Schema type for MCP tool input (with index signature for SDK compatibility)
@@ -81,6 +82,8 @@ export function buildJsonSchema(parameters: ParamConfig[]): JsonSchema {
 function formatResult(
   stdout: string,
   stderr: string,
+  stdoutTruncated: boolean,
+  stderrTruncated: boolean,
   exitCode: number | null,
   signal: NodeJS.Signals | null
 ): string {
@@ -88,8 +91,8 @@ function formatResult(
   if (signal) {
     return [
       'Error:',
-      `Stdout: ${stdout}`,
-      `Stderr: ${stderr || '(empty)'}`,
+      `Stdout: ${stdout || '(empty)'}${formatTruncationSuffix(stdoutTruncated)}`,
+      `Stderr: ${stderr || '(empty)'}${formatTruncationSuffix(stderrTruncated)}`,
       `Exit code: (killed by signal)`,
       `Signal: ${signal}`,
     ].join('\n');
@@ -99,8 +102,8 @@ function formatResult(
   const status = code === 0 ? 'Success' : 'Error';
   return [
     `${status}:`,
-    `Stdout: ${stdout}`,
-    `Stderr: ${stderr || '(empty)'}`,
+    `Stdout: ${stdout || '(empty)'}${formatTruncationSuffix(stdoutTruncated)}`,
+    `Stderr: ${stderr || '(empty)'}${formatTruncationSuffix(stderrTruncated)}`,
     `Exit code: ${code}`,
   ].join('\n');
 }
@@ -181,23 +184,24 @@ export function executeDynamicTool(
 
     const child: ChildProcess = spawn(baseCli, allArgs);
 
-    let stdout = '';
-    let stderr = '';
-
-    child.stdout?.on('data', (data: Buffer) => {
-      stdout += data.toString();
-    });
-
-    child.stderr?.on('data', (data: Buffer) => {
-      stderr += data.toString();
-    });
+    const stdoutCollector = createOutputCollector(child.stdout);
+    const stderrCollector = createOutputCollector(child.stderr);
 
     child.on('error', (error: Error) => {
       resolve(formatSpawnError(error));
     });
 
     child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
-      resolve(formatResult(stdout, stderr, code, signal));
+      resolve(
+        formatResult(
+          stdoutCollector.getText(),
+          stderrCollector.getText(),
+          stdoutCollector.isTruncated(),
+          stderrCollector.isTruncated(),
+          code,
+          signal
+        )
+      );
     });
   });
 }

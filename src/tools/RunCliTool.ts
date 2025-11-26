@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { spawn, ChildProcess } from 'child_process';
+import { createOutputCollector, formatTruncationSuffix } from './outputCollector';
 
 export const RunCliToolSchema = z.object({
   args: z
@@ -17,23 +18,24 @@ export function executeRunCli(baseCli: string, input: RunCliInput): Promise<stri
   return new Promise((resolve) => {
     const child: ChildProcess = spawn(baseCli, input.args);
 
-    let stdout = '';
-    let stderr = '';
-
-    child.stdout?.on('data', (data: Buffer) => {
-      stdout += data.toString();
-    });
-
-    child.stderr?.on('data', (data: Buffer) => {
-      stderr += data.toString();
-    });
+    const stdoutCollector = createOutputCollector(child.stdout);
+    const stderrCollector = createOutputCollector(child.stderr);
 
     child.on('error', (error: Error) => {
       resolve(formatSpawnError(error));
     });
 
     child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
-      resolve(formatResult(stdout, stderr, code, signal));
+      resolve(
+        formatResult(
+          stdoutCollector.getText(),
+          stderrCollector.getText(),
+          stdoutCollector.isTruncated(),
+          stderrCollector.isTruncated(),
+          code,
+          signal
+        )
+      );
     });
   });
 }
@@ -41,6 +43,8 @@ export function executeRunCli(baseCli: string, input: RunCliInput): Promise<stri
 function formatResult(
   stdout: string,
   stderr: string,
+  stdoutTruncated: boolean,
+  stderrTruncated: boolean,
   exitCode: number | null,
   signal: NodeJS.Signals | null
 ): string {
@@ -48,8 +52,8 @@ function formatResult(
   if (signal) {
     return [
       'Error:',
-      `Stdout: ${stdout}`,
-      `Stderr: ${stderr || '(empty)'}`,
+      `Stdout: ${stdout || '(empty)'}${formatTruncationSuffix(stdoutTruncated)}`,
+      `Stderr: ${stderr || '(empty)'}${formatTruncationSuffix(stderrTruncated)}`,
       `Exit code: (killed by signal)`,
       `Signal: ${signal}`,
     ].join('\n');
@@ -59,8 +63,8 @@ function formatResult(
   const status = code === 0 ? 'Success' : 'Error';
   return [
     `${status}:`,
-    `Stdout: ${stdout}`,
-    `Stderr: ${stderr || '(empty)'}`,
+    `Stdout: ${stdout || '(empty)'}${formatTruncationSuffix(stdoutTruncated)}`,
+    `Stderr: ${stderr || '(empty)'}${formatTruncationSuffix(stderrTruncated)}`,
     `Exit code: ${code}`,
   ].join('\n');
 }
