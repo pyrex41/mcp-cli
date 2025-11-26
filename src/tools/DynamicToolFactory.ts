@@ -1,5 +1,5 @@
 import { z, ZodTypeAny } from 'zod';
-import { spawnSync } from 'child_process';
+import { spawn, ChildProcess } from 'child_process';
 import { ParamConfig, ToolConfig } from '../types';
 
 /**
@@ -76,15 +76,32 @@ export function buildJsonSchema(parameters: ParamConfig[]): JsonSchema {
 }
 
 /**
- * Formats command result with actual stdout and stderr
+ * Formats command result with actual stdout, stderr, and signal info
  */
-function formatResult(stdout: string, stderr: string, exitCode: number): string {
-  const status = exitCode === 0 ? 'Success' : 'Error';
+function formatResult(
+  stdout: string,
+  stderr: string,
+  exitCode: number | null,
+  signal: NodeJS.Signals | null
+): string {
+  // If killed by signal, treat as error
+  if (signal) {
+    return [
+      'Error:',
+      `Stdout: ${stdout}`,
+      `Stderr: ${stderr || '(empty)'}`,
+      `Exit code: (killed by signal)`,
+      `Signal: ${signal}`,
+    ].join('\n');
+  }
+
+  const code = exitCode ?? 0;
+  const status = code === 0 ? 'Success' : 'Error';
   return [
     `${status}:`,
     `Stdout: ${stdout}`,
     `Stderr: ${stderr || '(empty)'}`,
-    `Exit code: ${exitCode}`,
+    `Exit code: ${code}`,
   ].join('\n');
 }
 
@@ -141,35 +158,46 @@ export function buildArgs(
 }
 
 /**
- * Executes a dynamic tool based on config using spawnSync for safe argument passing
+ * Executes a dynamic tool based on config using async spawn for safe argument passing.
+ * Returns a Promise to avoid blocking the event loop.
  */
 export function executeDynamicTool(
   baseCli: string,
   config: ToolConfig,
   input: Record<string, unknown>
-): string {
-  // Build args array preserving declaration order
-  const paramArgs = buildArgs(config.parameters, input);
+): Promise<string> {
+  return new Promise((resolve) => {
+    // Build args array preserving declaration order
+    const paramArgs = buildArgs(config.parameters, input);
 
-  // Split subcommand into parts (e.g., "remote add" -> ["remote", "add"])
-  const subcommandParts = config.subcommand ? config.subcommand.split(/\s+/) : [];
+    // Split subcommand into parts, trim whitespace and filter empty strings
+    // This handles " status " -> ["status"] correctly
+    const subcommandParts = config.subcommand
+      ? config.subcommand.trim().split(/\s+/).filter(Boolean)
+      : [];
 
-  // Combine: subcommand parts + parameter args (in declaration order)
-  const allArgs = [...subcommandParts, ...paramArgs];
+    // Combine: subcommand parts + parameter args (in declaration order)
+    const allArgs = [...subcommandParts, ...paramArgs];
 
-  // Use spawnSync to pass arguments directly without shell interpolation
-  const result = spawnSync(baseCli, allArgs, {
-    encoding: 'utf-8',
-    maxBuffer: 10 * 1024 * 1024,
+    const child: ChildProcess = spawn(baseCli, allArgs);
+
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout?.on('data', (data: Buffer) => {
+      stdout += data.toString();
+    });
+
+    child.stderr?.on('data', (data: Buffer) => {
+      stderr += data.toString();
+    });
+
+    child.on('error', (error: Error) => {
+      resolve(formatSpawnError(error));
+    });
+
+    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      resolve(formatResult(stdout, stderr, code, signal));
+    });
   });
-
-  if (result.error) {
-    return formatSpawnError(result.error);
-  }
-
-  return formatResult(
-    result.stdout || '',
-    result.stderr || '',
-    result.status ?? 0
-  );
 }

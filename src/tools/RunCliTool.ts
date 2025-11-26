@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { spawnSync } from 'child_process';
+import { spawn, ChildProcess } from 'child_process';
 
 export const RunCliToolSchema = z.object({
   args: z
@@ -10,34 +10,58 @@ export const RunCliToolSchema = z.object({
 export type RunCliInput = z.infer<typeof RunCliToolSchema>;
 
 /**
- * Executes the CLI with provided arguments using spawnSync for safe argument passing
+ * Executes the CLI with provided arguments using async spawn for safe argument passing.
+ * Returns a Promise to avoid blocking the event loop.
  */
-export function executeRunCli(baseCli: string, input: RunCliInput): string {
-  // Use spawnSync to pass arguments directly without shell interpolation
-  // This prevents command injection and handles spaces/special chars correctly
-  const result = spawnSync(baseCli, input.args, {
-    encoding: 'utf-8',
-    maxBuffer: 10 * 1024 * 1024, // 10MB buffer
+export function executeRunCli(baseCli: string, input: RunCliInput): Promise<string> {
+  return new Promise((resolve) => {
+    const child: ChildProcess = spawn(baseCli, input.args);
+
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout?.on('data', (data: Buffer) => {
+      stdout += data.toString();
+    });
+
+    child.stderr?.on('data', (data: Buffer) => {
+      stderr += data.toString();
+    });
+
+    child.on('error', (error: Error) => {
+      resolve(formatSpawnError(error));
+    });
+
+    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      resolve(formatResult(stdout, stderr, code, signal));
+    });
   });
-
-  if (result.error) {
-    return formatSpawnError(result.error);
-  }
-
-  return formatResult(
-    result.stdout || '',
-    result.stderr || '',
-    result.status ?? 0
-  );
 }
 
-function formatResult(stdout: string, stderr: string, exitCode: number): string {
-  const status = exitCode === 0 ? 'Success' : 'Error';
+function formatResult(
+  stdout: string,
+  stderr: string,
+  exitCode: number | null,
+  signal: NodeJS.Signals | null
+): string {
+  // If killed by signal, treat as error
+  if (signal) {
+    return [
+      'Error:',
+      `Stdout: ${stdout}`,
+      `Stderr: ${stderr || '(empty)'}`,
+      `Exit code: (killed by signal)`,
+      `Signal: ${signal}`,
+    ].join('\n');
+  }
+
+  const code = exitCode ?? 0;
+  const status = code === 0 ? 'Success' : 'Error';
   return [
     `${status}:`,
     `Stdout: ${stdout}`,
     `Stderr: ${stderr || '(empty)'}`,
-    `Exit code: ${exitCode}`,
+    `Exit code: ${code}`,
   ].join('\n');
 }
 

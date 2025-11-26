@@ -12,6 +12,9 @@ import { buildJsonSchema, buildZodSchema, executeDynamicTool } from './tools/Dyn
 import { RunCliToolSchema, executeRunCli } from './tools/RunCliTool';
 import { ToolConfig } from './types';
 
+/** Reserved tool name for fallback mode */
+const FALLBACK_TOOL_NAME = 'run_cli';
+
 /**
  * Static JSON schema for run_cli tool
  */
@@ -54,6 +57,20 @@ function parseArgs(): { baseCli: string; configPath?: string } {
 }
 
 /**
+ * Validate that config doesn't use reserved tool names
+ */
+function validateToolNames(tools: ToolConfig[]): void {
+  for (const tool of tools) {
+    if (tool.name === FALLBACK_TOOL_NAME) {
+      throw new Error(
+        `Tool name "${FALLBACK_TOOL_NAME}" is reserved for fallback mode. ` +
+        `Please use a different name for your tool.`
+      );
+    }
+  }
+}
+
+/**
  * Build tools list for ListTools response
  */
 function buildToolsList(baseCli: string, toolConfigs: ToolConfig[] | null): Tool[] {
@@ -61,7 +78,7 @@ function buildToolsList(baseCli: string, toolConfigs: ToolConfig[] | null): Tool
     // Fallback mode: single run_cli tool
     return [
       {
-        name: 'run_cli',
+        name: FALLBACK_TOOL_NAME,
         description: `Executes "${baseCli}" with the provided arguments and returns the output.`,
         inputSchema: RUN_CLI_INPUT_SCHEMA,
       },
@@ -87,6 +104,10 @@ async function main(): Promise<void> {
   if (configPath) {
     try {
       const config = loadConfig(configPath);
+
+      // Validate no reserved names are used
+      validateToolNames(config.tools);
+
       toolConfigs = config.tools;
       console.error(`Loaded ${toolConfigs.length} tools for "${baseCli}" from config`);
     } catch (error) {
@@ -132,10 +153,13 @@ async function main(): Promise<void> {
     try {
       let result: string;
 
-      if (toolConfigs === null || name === 'run_cli') {
-        // Fallback mode: use run_cli
+      if (toolConfigs === null) {
+        // Fallback mode: only run_cli is available
+        if (name !== FALLBACK_TOOL_NAME) {
+          throw new Error(`Unknown tool: ${name}`);
+        }
         const parsed = RunCliToolSchema.parse(args);
-        result = executeRunCli(baseCli, parsed);
+        result = await executeRunCli(baseCli, parsed);
       } else {
         // Config mode: find and execute the configured tool
         const config = toolConfigMap.get(name);
@@ -146,7 +170,7 @@ async function main(): Promise<void> {
         // Validate input against the tool's schema
         const schema = buildZodSchema(config.parameters);
         const parsed = schema.parse(args);
-        result = executeDynamicTool(baseCli, config, parsed);
+        result = await executeDynamicTool(baseCli, config, parsed);
       }
 
       return {
